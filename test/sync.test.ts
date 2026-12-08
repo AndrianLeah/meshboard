@@ -8,6 +8,7 @@ import { get } from './helpers/items.ts'
 import { joinBoardRoom } from '../src/sync/p2p.ts'
 import { createPresence } from '../src/sync/presence.ts'
 import { createHub, wait } from './helpers/fake-room.ts'
+import type { JoinRoom, RoomError } from '../src/sync/room.ts'
 
 const token = { roomId: 'room-1', secret: 'secret-1' }
 const texts = (s: Store) =>
@@ -92,4 +93,48 @@ test('presence: names and cursors arrive, and leave with the peer', async () => 
   assert.equal(anna.peers.size, 0)
   anna.destroy()
   marco.destroy()
+})
+
+test('a failed direct connection is reported only while the peer is out of reach', async () => {
+  // the room reports connection errors we raise, and also reaches the peers in `relayed`
+  const { joinRoom } = createHub()
+  let raise: (err: RoomError) => void = () => {}
+  const relayed = new Set<string>()
+  const withErrors: JoinRoom = (config, roomId) => {
+    const room = joinRoom(config, roomId)
+    return {
+      ...room,
+      getPeers: () => ({ ...room.getPeers(), ...Object.fromEntries([...relayed].map((id) => [id, {}])) }),
+      onError: (fn) => void (raise = fn),
+    }
+  }
+  const failed = (peerId: string): RoomError => ({ code: 'peer-connect-failed', message: '', peerId })
+
+  const a = joinBoardRoom(createStore({ id: 'anna', name: 'Anna' }).doc, token, {
+    joinRoom: withErrors,
+    connectGraceMs: 20,
+  })
+  const seen: string[] = []
+  a.onError((err) => seen.push(err.peerId ?? err.code))
+
+  raise(failed('alone')) // nobody to go through: at once
+  assert.deepEqual(seen, ['alone'])
+
+  const m = joinBoardRoom(createStore({ id: 'marco', name: 'Marco' }).doc, token, { joinRoom })
+  await wait(20)
+  relayed.add('giulia')
+  raise(failed('giulia')) // already reached through Marco
+  raise(failed('luca')) // reached a moment later
+  raise(failed('eve')) // never reached
+  raise({ code: 'relay-failed', message: '' }) // not about a peer: at once
+  relayed.add('luca')
+  assert.deepEqual(seen, ['alone', 'relay-failed'])
+  await wait(40)
+  assert.deepEqual(seen, ['alone', 'relay-failed', 'eve'])
+
+  raise(failed('zoe'))
+  await a.destroy() // a pending report goes with the board
+  await wait(40)
+  assert.deepEqual(seen, ['alone', 'relay-failed', 'eve'])
+  await m.destroy()
 })

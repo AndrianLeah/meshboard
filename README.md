@@ -68,8 +68,9 @@ that starting costs nothing and growing doesn't mean changing tools.
   so dozens of people on one board is the limit, not hundreds.
 - **Long-term storage on the public site.** There a board lives only in the browsers that had it:
   export it to keep it, or run your own server, where boards are kept.
-- **Every network, peer to peer.** Some mobile and office networks block direct connections; a relay
-  or your own server fixes that (see [below](#optional-a-relay-for-strict-networks)).
+- **Every network, peer to peer.** Some mobile and office networks block direct connections.
+  Teammates pass the board on for each other, but two people who can't reach each other or anyone
+  else need a relay or your own server (see [below](#optional-a-relay-for-strict-networks)).
 - **Guests from outside the organisation** on a self-hosted server: everyone signs in, and there are
   no guest links yet.
 - **Storing files.** Images on a board are addresses: Meshboard never keeps the files. Pictures
@@ -116,7 +117,8 @@ flowchart LR
   encrypts the handshake so nobody without the link can join.
 - **Browsers connect directly.** [Trystero](https://github.com/dmotz/trystero) uses public
   [Nostr](https://nostr.com) relays only for introductions. After that, everything flows over
-  encrypted WebRTC data channels, browser to browser.
+  encrypted WebRTC data channels, browser to browser. When two browsers can't connect, a teammate
+  who reaches both passes their edits on.
 - **Edits merge without conflicts.** The board is a [Yjs](https://yjs.dev) CRDT document: people
   can edit at the same time, and anyone who was offline catches up automatically on reconnect.
 - **Every browser keeps a copy.** Boards are stored in IndexedDB, so you can close the tab and
@@ -155,10 +157,11 @@ Meshboard is a static site: GitHub Pages is all it needs.
 
 Meshboard doesn't need one, and none is set by default, the public instance included. Browsers connect
 directly through most home and office networks, but not all: mobile carriers put phones behind shared
-NATs that two browsers often can't connect through, and some company firewalls do the same. Teammates
-then find each other but the board never loads, and Meshboard says so. A **TURN** relay fixes it: it
-passes the connection along when a direct one fails, and it can't read it (WebRTC encrypts the traffic
-end to end).
+NATs that two browsers often can't connect through, and some company firewalls do the same. When a
+teammate reaches both sides, the board syncs through them. When nobody does, as with two people alone
+on such networks, teammates find each other but the board never loads, and Meshboard says so. A
+**TURN** relay fixes it: it passes the connection along when a direct one fails, and it can't read it
+(WebRTC encrypts the traffic end to end).
 
 Set the relay in your repository under **Settings → Secrets and variables → Actions → Variables**, then
 deploy again. They're variables, not secrets, on purpose: the browser needs them, so they end up in the
@@ -200,8 +203,8 @@ systems. Everything about running it is in [docs/self-hosting.md](docs/self-host
 - **A board lives with the people who use it** (on the public site). When nobody has it open, it
   exists only in the browsers that had it. Use **Export** to keep a long-term copy, or run your own
   server.
-- **Some networks block direct connections.** On mobile data and some office networks teammates
-  may not connect; whoever hosts Meshboard can add a relay: see
+- **Some networks block direct connections.** On mobile data and some office networks two teammates
+  may not connect, unless a third reaches both; whoever hosts Meshboard can add a relay: see
   [Optional: a relay for strict networks](#optional-a-relay-for-strict-networks).
 - **Made for teams, not crowds.** Every browser connects to every other one: perfect for a team,
   not for hundreds of people on the same board.

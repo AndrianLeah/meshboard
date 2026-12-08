@@ -48,8 +48,10 @@ live, or for 90 days, whichever comes first.
   are meeting, but not the secret or the board.
 - **Data lives in browsers and flows peer to peer.** Every browser keeps its copy of a board in
   IndexedDB, and the user's name, id and recent board links in localStorage. Peers exchange edits
-  and cursors directly over WebRTC data channels, which are encrypted with DTLS. No server stores
-  boards.
+  and cursors directly over WebRTC data channels, which are encrypted with DTLS. When two peers
+  can't connect, a peer in the room that reaches both passes their messages on: it holds the board
+  anyway, messages for everyone are signed by their author, and those for one peer are encrypted
+  for that peer. No server stores boards.
 - **Relays, STUN and TURN servers are third parties.** The public Nostr relays, the STUN servers
   that help browsers find a route to each other, and any TURN server a deployment adds are run by
   other people. They see IP addresses and timing, never the decrypted content.

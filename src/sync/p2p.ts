@@ -1,6 +1,6 @@
-// Peer-to-peer transport. Trystero connects browsers directly over WebRTC; public Nostr relays
-// are only used for peers to find each other, and they see a handshake encrypted with the
-// token's secret, never the board's content.
+// Peer-to-peer transport. Trystero connects browsers directly over WebRTC, or through another
+// peer when two can't connect; public Nostr relays are only used for peers to find each other,
+// and they see a handshake encrypted with the token's secret, never the board's content.
 import * as Y from 'yjs'
 import { joinTrysteroRoom } from './room.ts'
 import type { JoinRoom, RoomError, RoomLike } from './room.ts'
@@ -8,6 +8,7 @@ import type { JoinRoom, RoomError, RoomLike } from './room.ts'
 const APP_ID = 'meshboard/v1'
 const REMOTE = Symbol('remote')
 const FLUSH_MS = 30
+const CONNECT_GRACE_MS = 5000
 
 const toBytes = (data: unknown): Uint8Array | null => {
   if (data instanceof Uint8Array) return data
@@ -21,6 +22,8 @@ export interface TransportOptions {
   turnConfig?: RTCIceServer[]
   /** replaces Trystero (the tests use an in-memory room) */
   joinRoom?: JoinRoom
+  /** how long a peer we couldn't connect to directly has to be reached through another */
+  connectGraceMs?: number
 }
 
 export interface Transport {
@@ -35,7 +38,7 @@ export interface Transport {
 export function joinBoardRoom(
   doc: Y.Doc,
   { roomId, secret }: { roomId: string; secret: string },
-  { turnConfig, joinRoom = joinTrysteroRoom }: TransportOptions = {},
+  { turnConfig, joinRoom = joinTrysteroRoom, connectGraceMs = CONNECT_GRACE_MS }: TransportOptions = {},
 ): Transport {
   const errors = new Set<(error: RoomError) => void>()
   const room = joinRoom(
@@ -91,9 +94,23 @@ export function joinBoardRoom(
     vectors.send(Y.encodeStateVector(doc), { target: peerId }).catch(() => {})
   })
 
+  // A peer we can't connect to directly may still be reached through another one (see room.ts), so
+  // that failure is reported only if it lasts. With nobody else connected, there's no one to go
+  // through: it's reported at once.
+  const report = (err: RoomError) => errors.forEach((fn) => fn(err))
+  const reachable = (peerId: string) => peerId in room.getPeers()
+  const graceTimers = new Set<ReturnType<typeof setTimeout>>()
   room.onError((err) => {
     console.warn('[meshboard]', err.code, err.message)
-    errors.forEach((fn) => fn(err))
+    const { peerId } = err
+    if (err.code !== 'peer-connect-failed' || !peerId) return report(err)
+    if (reachable(peerId)) return
+    if (!Object.keys(room.getPeers()).length) return report(err)
+    const timer = setTimeout(() => {
+      graceTimers.delete(timer)
+      if (!reachable(peerId)) report(err)
+    }, connectGraceMs)
+    graceTimers.add(timer)
   })
 
   return {
@@ -105,6 +122,7 @@ export function joinBoardRoom(
     },
     async destroy() {
       clearTimeout(flushTimer)
+      graceTimers.forEach(clearTimeout)
       flush()
       doc.off('update', onDocUpdate)
       await room.leave().catch(() => {})
