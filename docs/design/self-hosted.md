@@ -14,7 +14,7 @@ Peer to peer works without anyone running anything, but it has limits that matte
 - **A board exists only in browsers.** Opening a link when nobody else with the board is online
   shows an empty board.
 - **Some networks can't connect directly.** On mobile data and office networks peers often can't
-  reach each other without a TURN relay (see
+  reach each other without a teammate who reaches both, or a TURN relay (see
   [Optional: a relay for strict networks](../../README.md#optional-a-relay-for-strict-networks)).
 - **The link is the only access control.** There are no accounts, owners or read-only members,
   and a name on the board is not an identity.
