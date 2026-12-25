@@ -43,8 +43,8 @@ that starting costs nothing and growing doesn't mean changing tools.
   people sign in with what the organisation already uses (OpenID Connect, an SSO gateway, or its
   own service), and it keeps its data in a database of its own. Sign-in is the only thing it needs
   from your systems.
-- **Small enough to read.** About 8,400 lines of strict TypeScript for the app and 3,200 for the
-  server, with 3,000 lines of tests: a security team can review all of it before approving it.
+- **Small enough to read.** About 9,600 lines of strict TypeScript for the app and 3,300 for the
+  server, with 4,500 lines of tests: a security team can review all of it before approving it.
 - **Made for team rituals.** Sticky notes that fit their text, emoji reactions instead of fixed
   votes, frames that carry their content, connectors, live cursors, the shortcuts people already
   know, and an undo that only touches your own changes.
@@ -87,7 +87,7 @@ that starting costs nothing and growing doesn't mean changing tools.
 | ↗️ **Connectors** | Drag from the dots around any item to another one: the line follows both. Arrow ends and dashed lines from the context bar. |
 | 🎉 **Reactions** | Any emoji on any note, from a searchable picker that remembers your favourites. Hover a chip to see who reacted. |
 | 🧭 **Familiar controls** | Context bar above the selection, right-click menu, smart guides, copy and paste, groups, locks and the shortcuts other whiteboards use (press <kbd>?</kbd>). |
-| 🖱️ **Live presence** | See who's online and where their cursor is, in real time. |
+| 🖱️ **Live presence** | See who's online, where their cursor is and what they're moving, in real time. |
 | ↩️ **Personal undo** | Undo and redo only touch your own changes, never a teammate's. |
 | 💾 **Import / export** | Save a board as JSON, add it to another board or start a new one from the file. |
 | 📱 **Installable, works offline** | A PWA for desktop and mobile. Edit offline; changes merge when you're back. |
@@ -120,9 +120,10 @@ flowchart LR
   encrypted WebRTC data channels, browser to browser. When two browsers can't connect, a teammate
   who reaches both passes their edits on.
 - **Edits merge without conflicts.** The board is a [Yjs](https://yjs.dev) CRDT document: people
-  can edit at the same time, and anyone who was offline catches up automatically on reconnect.
+  can edit at the same time, even type in the same note, and anyone who was offline catches up
+  automatically on reconnect.
 - **Every browser keeps a copy.** Boards are stored in IndexedDB, so you can close the tab and
-  find your board again under *Recent boards*.
+  find your board again under *Recent boards*. If a browser can't save it, the board says so.
 
 **On your own server** the same build finds a `config.json` and changes mode: browsers sync
 through one WebSocket to the server, which keeps each board in its own database, checks who may
@@ -239,8 +240,8 @@ Dependabot opens one grouped pull request when a dependency or action needs a se
 
 To simulate two people on one machine, open the app on both `http://localhost:5173` and
 `http://127.0.0.1:5173` (or in a private window): each one gets its own name and storage. The end-to-end tests
-keep off the network, so peer-to-peer itself is covered by the unit tests, which sync stores through an
-in-memory room.
+keep off the network: one connects real browsers over WebRTC through a relay inside the test, and the unit
+tests sync stores through an in-memory room.
 
 The interface is built on a small design system: colours, spacing, radii and sizes are tokens exported
 from the FigCraft mockup ([`mockup/`](mockup/)), and every control comes from the same primitives.

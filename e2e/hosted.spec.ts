@@ -1,5 +1,6 @@
 // Self-hosted Meshboard in a real browser, against the real server: signing in, the dashboard,
 // a board that's there for whoever opens it later, and sharing with viewers or nobody.
+import { readFile } from 'node:fs/promises'
 import { test, expect } from '@playwright/test'
 import type { Browser, Page } from '@playwright/test'
 
@@ -111,6 +112,72 @@ test('a viewer can look but not change the board', async ({ browser }) => {
   await giulia.context().close()
 })
 
+test('a teammate sees a note move while it is being dragged', async ({ browser }) => {
+  const anna = await person(browser, 'Anna Drags')
+  const path = await newBoard(anna, 'Live drag')
+  await addNote(anna, 500, 400, 'Follow me')
+  await share(anna, 'Everyone at Acme', 'can view')
+  const marco = await person(browser, 'Marco Watches', path)
+  const seen = marco.locator('.item--note', { hasText: 'Follow me' })
+  await expect(seen).toHaveCount(1)
+  const place = (page: Page) => page.locator('.item--note').evaluate((el) => (el as HTMLElement).style.transform)
+  const start = await place(anna)
+
+  await anna.mouse.move(500, 400)
+  await anna.mouse.down()
+  await anna.mouse.move(700, 450, { steps: 10 })
+  const held = await place(anna)
+  expect(held).not.toBe(start)
+  await expect.poll(() => place(marco)).toBe(held)
+  await anna.mouse.up()
+  await marco.waitForTimeout(600)
+  expect(await place(marco)).toBe(held)
+  await anna.context().close()
+  await marco.context().close()
+})
+
+test('two people type in the same note at once: both keep their words, and their caret', async ({ browser }) => {
+  const anna = await person(browser, 'Anna Types')
+  const path = await newBoard(anna, 'Same note')
+  await addNote(anna, 500, 400, 'Launch')
+  await share(anna, 'Everyone at Acme', 'can edit')
+  const marco = await person(browser, 'Marco Types', path)
+  const note = (page: Page) => page.locator('.item--note')
+  await expect(note(marco)).toContainText('Launch')
+
+  await note(anna).dblclick()
+  await note(marco).dblclick()
+  await marco.keyboard.press('Control+Home')
+  // letter by letter, both at the same time: Anna at the end, Marco at the start
+  await Promise.all([anna.keyboard.type(' on Friday', { delay: 40 }), marco.keyboard.type('Big ', { delay: 90 })])
+  for (const page of [anna, marco]) await expect(note(page).locator('.note__text')).toHaveText('Big Launch on Friday')
+  // a new last line, then more: the caret is still where each of them left it
+  await anna.keyboard.press('Enter')
+  await marco.keyboard.type('red ')
+  await expect(note(anna)).toContainText('Big red Launch')
+  await anna.keyboard.type('or Monday')
+  // Marco composes a word, as with a Japanese keyboard, while Anna types: neither breaks the other's
+  const ime = await marco.context().newCDPSession(marco)
+  await ime.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 })
+  await anna.keyboard.type('!')
+  await expect(note(anna)).toContainText('Big red にLaunch on Friday')
+  await ime.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 })
+  await ime.send('Input.insertText', { text: '日本 ' })
+  await marco.keyboard.type('go ')
+  for (const page of [anna, marco]) {
+    await page.keyboard.press('Escape')
+    await expect
+      .poll(() =>
+        note(page)
+          .locator('.note__text')
+          .evaluate((el) => el.textContent),
+      )
+      .toBe('Big red 日本 go Launch on Friday\nor Monday!')
+  }
+  await anna.context().close()
+  await marco.context().close()
+})
+
 test('a board shared with nobody else says so to others', async ({ browser }) => {
   const anna = await person(browser, 'Anna Private')
   const path = await newBoard(anna, 'Just mine')
@@ -167,3 +234,32 @@ test('images: uploaded through the endpoint, pasted by address, refused from oth
   await expect(anna.locator('.item--image')).toHaveCount(2)
   await anna.context().close()
 })
+
+// 4413: past MAX_BOARD_BYTES; 1009: one change past MAX_MESSAGE_BYTES
+for (const code of [4413, 1009])
+  test(`changes the server has no room for (${code}) are reported once, not sent forever`, async ({ browser }) => {
+    const anna = await person(browser, 'Anna Full')
+    await newBoard(anna, 'Too much')
+    // a server that takes nothing in, and then refuses
+    let connections = 0
+    let full = false
+    await anna.routeWebSocket(/\/sync\?/, (ws) => {
+      connections++
+      ws.onMessage(() => void (full && ws.close({ code })))
+    })
+    await anna.reload()
+    await expect(anna.locator('.board')).toBeVisible()
+    await addNote(anna, 500, 400, 'One note too many')
+    full = true
+    await anna.mouse.move(600, 500)
+    const dialog = anna.getByRole('dialog', { name: 'Your changes are too large' })
+    await expect(dialog).toBeVisible()
+    await anna.waitForTimeout(3000)
+    expect(connections).toBe(1)
+    const download = anna.waitForEvent('download')
+    await dialog.getByRole('button', { name: 'Export the board' }).click()
+    const file = await download
+    // what the server never got is in the file
+    expect(await readFile(await file.path(), 'utf8')).toContain('One note too many')
+    await anna.context().close()
+  })

@@ -4,7 +4,7 @@
 // the connection read-only for viewers (it ignores their updates).
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { Hocuspocus } from '@hocuspocus/server'
+import { Hocuspocus, IncomingMessage as SyncMessage, MessageType } from '@hocuspocus/server'
 import type { WebSocketLike } from '@hocuspocus/server'
 import { WebSocketServer } from 'ws'
 import type { RawData, WebSocket } from 'ws'
@@ -15,6 +15,7 @@ import type { Role, Viewer } from './access.ts'
 import { canEdit } from './access.ts'
 import { describe } from './preview.ts'
 import type { Logger } from './util.ts'
+import { MAX_SHARED, cleanPreview } from '../../src/core/preview.ts'
 
 export const BOARD_ID = /^[A-Za-z0-9_-]{16,64}$/
 
@@ -59,11 +60,32 @@ const toBytes = (data: RawData): Uint8Array => {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 }
 
+/** The board update a message carries, or null: presence and questions don't change a board. */
+function updateIn(message: Uint8Array): Uint8Array | null {
+  const m = new SyncMessage(message)
+  m.readVarString() // the board
+  const type = m.readVarUint()
+  if (type !== MessageType.Sync && type !== MessageType.SyncReply) return null
+  return m.readVarUint() === 0 ? null : m.readVarUint8Array() // 0 asks for what's missing
+}
+
+/** The size `document` would have with `update` in it. */
+function sizeWith(document: Y.Doc, update: Uint8Array): number {
+  const copy = new Y.Doc()
+  try {
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(document))
+    Y.applyUpdate(copy, update)
+    return Y.encodeStateAsUpdate(copy).byteLength
+  } finally {
+    copy.destroy()
+  }
+}
+
 export function createSync(deps: SyncDeps) {
   const { db, config, log } = deps
   /** what each connection has sent lately, and the boards it has open (by Hocuspocus socket id) */
   const sockets = new Map<string, { bytes: number; messages: number; reset: number; boards: Set<string> }>()
-  /** each open board's size: as last saved, plus everything received since */
+  /** each open board's size: as last measured, plus every change received since */
   const sizes = new Map<string, number>()
   /** every live WebSocket and who opened it, to close them when a session ends */
   const live = new Set<{ ws: WebSocket; viewer: Viewer; opened: number }>()
@@ -77,12 +99,6 @@ export function createSync(deps: SyncDeps) {
   async function store(boardId: string, document: Y.Doc, context: SyncContext | undefined) {
     const state = Y.encodeStateAsUpdate(document)
     sizes.set(boardId, state.byteLength)
-    if (state.byteLength > config.maxBoardBytes) {
-      log('warn', 'Board over the size limit: not saved', { board: boardId, bytes: state.byteLength })
-      for (const connection of hocuspocus.documents.get(boardId)?.getConnections() ?? [])
-        connection.webSocket.close(4413, 'board-too-large')
-      return
-    }
     const { title, preview } = describe(state)
     const now = Date.now()
     const updatedBy = context?.viewer?.id ?? null
@@ -149,10 +165,10 @@ export function createSync(deps: SyncDeps) {
     },
     afterUnloadDocument: async ({ documentName }) => void sizes.delete(documentName),
     /**
-     * Every message counts against its connection's rate, and against the board's size: a board
-     * can't grow past MAX_BOARD_BYTES in memory between two saves.
+     * Every message counts against its connection's rate, every change against the board's size: a
+     * board can't grow past MAX_BOARD_BYTES, not even in memory between two saves.
      */
-    async beforeHandleMessage({ socketId, documentName, update, connection }) {
+    async beforeHandleMessage({ socketId, documentName, document, update, connection }) {
       const stats = socketStats(socketId)
       const now = Date.now()
       if (now > stats.reset) {
@@ -167,13 +183,21 @@ export function createSync(deps: SyncDeps) {
         connection.webSocket.close(4429, 'too-fast')
         throw denied('too-fast')
       }
-      const size = (sizes.get(documentName) ?? 0) + update.byteLength
-      sizes.set(documentName, size)
+      const change = connection.readOnly ? null : updateIn(update)
+      if (!change) return
+      let size = (sizes.get(documentName) ?? 0) + change.byteLength
       if (size > config.maxBoardBytes) {
-        log('warn', 'Board over the size limit: change refused', { board: documentName })
-        connection.webSocket.close(4413, 'board-too-large')
-        throw denied('board-too-large')
+        // Much of what was received may have replaced something: measure. The last 1% stays free, so
+        // a board near its limit isn't measured again at every key press.
+        size = sizeWith(document, change)
+        stats.messages += 50 // measuring costs far more than a message
+        if (size > config.maxBoardBytes * 0.99 && size > Y.encodeStateAsUpdate(document).byteLength) {
+          log('warn', 'Board over the size limit: change refused', { board: documentName })
+          connection.webSocket.close(4413, 'board-too-large')
+          throw denied('board-too-large')
+        }
       }
+      sizes.set(documentName, size)
     },
     /** Presence says who you are as the server knows you, never what the client claims. */
     async beforeHandleAwareness({ states, context }) {
@@ -181,8 +205,16 @@ export function createSync(deps: SyncDeps) {
       if (!viewer) return
       for (const [clientId, state] of states) {
         const peer = (state?.peer ?? {}) as Record<string, unknown>
+        // a drag shows items moving on everyone's screen: only from who may move them
+        const drag = context.role && canEdit(context.role) ? cleanPreview(peer.drag, MAX_SHARED) : null
         states.set(clientId, {
-          peer: { uid: viewer.id, name: viewer.name, x: coordinate(peer.x), y: coordinate(peer.y) },
+          peer: {
+            uid: viewer.id,
+            name: viewer.name,
+            x: coordinate(peer.x),
+            y: coordinate(peer.y),
+            ...(drag ? { drag } : {}),
+          },
         })
       }
     },
@@ -251,7 +283,10 @@ export function createSync(deps: SyncDeps) {
           client.handleClose({ code, reason: reason.toString() } as CloseEvent)
         })
         ws.on('pong', () => client.touch())
-        ws.on('error', () => ws.terminate())
+        ws.on('error', (err: NodeJS.ErrnoException) => {
+          // past maxPayload, ws is already closing with 1009: cutting it off would hide why from the app
+          if (err.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') ws.terminate()
+        })
       })
     },
 

@@ -1,5 +1,9 @@
 // An in-memory stand-in for the peer-to-peer room: peers that join the same room id with the same
 // password reach each other; messages arrive asynchronously, as on a network.
+import type { TestContext } from 'node:test'
+import type * as Y from 'yjs'
+import { joinBoardRoom } from '../../src/sync/p2p.ts'
+import type { TransportOptions } from '../../src/sync/p2p.ts'
 import type { JoinRoom, RoomAction, RoomError, RoomLike } from '../../src/sync/room.ts'
 
 type Handler = (data: unknown, meta: { peerId: string }) => void
@@ -73,3 +77,27 @@ export function createHub(): { joinRoom: JoinRoom } {
 }
 
 export const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Waits for something to become true, however slow the machine is. */
+export async function until(check: () => boolean, what: string) {
+  const end = Date.now() + 5000
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
+    await wait(5)
+  }
+}
+
+/**
+ * Joins a board and leaves when the test ends, also when it fails: the timer of a connection left
+ * open would keep the run from ever finishing.
+ */
+export function joinFor(
+  t: TestContext,
+  doc: Y.Doc,
+  token: { roomId: string; secret: string },
+  options: TransportOptions,
+) {
+  const net = joinBoardRoom(doc, token, options)
+  t.after(() => net.destroy())
+  return net
+}

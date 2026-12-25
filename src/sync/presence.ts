@@ -1,4 +1,5 @@
 // Who is here and where their cursor is. In memory only, never stored in the board.
+import { MAX_SHARED, cleanPreview } from '../core/preview.ts'
 import type { Peer, User } from '../core/types.ts'
 import type { RoomLike } from './room.ts'
 
@@ -9,11 +10,13 @@ export type Presence = ReturnType<typeof createPresence>
 
 /** A peer's announcement, validated: it comes from the network. */
 export function clean(data: Record<string, unknown>): Peer {
+  const drag = cleanPreview(data.drag, MAX_SHARED)
   return {
     uid: String(data.uid || '').slice(0, 64),
     name: String(data.name || '').slice(0, 40),
     x: typeof data.x === 'number' && Number.isFinite(data.x) ? data.x : null,
     y: typeof data.y === 'number' && Number.isFinite(data.y) ? data.y : null,
+    ...(drag ? { drag } : {}),
   }
 }
 

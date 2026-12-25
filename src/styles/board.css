@@ -99,7 +99,7 @@
   overflow: hidden;
 }
 .note__text,
-.text-fit-probe {
+.text-fit__text {
   width: 100%;
   max-height: 100%;
   font-weight: 500;
@@ -111,13 +111,16 @@
 .note__text.is-editing {
   min-height: 1.25em;
 }
-.text-fit-probe {
+/* where the texts are measured (src/board/text-fit.ts) */
+.text-fit {
   position: absolute;
   top: 0;
   left: -10000px;
-  max-height: none;
   visibility: hidden;
   font-family: var(--font-sans);
+}
+.text-fit__text {
+  max-height: none;
 }
 .note__footer {
   display: flex;

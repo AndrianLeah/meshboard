@@ -166,13 +166,19 @@ signed like the sign-in webhook and retried a few times. Skip event ids you've a
   `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`).
 - **Backups** are the database's: copy `/data` (SQLite, best with the server stopped or with
   `sqlite3 .backup`), or back up the Postgres database as usual.
-- **Upgrades:** pull the new image and restart. Migrations run at startup, forward only.
+- **Upgrades:** pull the new image and restart. Migrations run at startup, forward only: an older
+  version may not read boards edited since. When the way boards sync has changed, tabs left open stay
+  offline until they're reloaded, then send the changes they kept.
 - **Health:** `/healthz` (the process) and `/readyz` (the database) for Docker and Kubernetes.
 - **Logs** are JSON lines on standard output, without board content, tokens or cookies.
 - **One instance** is enough for most organisations: boards are kept in memory while open.
-- **Limits:** a connection that sends too much too fast, or a board that grows past
-  `MAX_BOARD_BYTES` between two saves, is disconnected. Signing out closes that session's live
-  connections; sign-in through a gateway or webhook is checked again every few hours.
+- **Limits:** a connection that sends too much too fast is disconnected. A board that reaches
+  `MAX_BOARD_BYTES` still opens but only takes changes that make it smaller. The app then says that
+  the changes aren't saved and offers to export the board, as it does when one change is larger than
+  `MAX_MESSAGE_BYTES`. A board's size includes its history, which importing the exported file as a new
+  board leaves out.
+- **Sessions:** signing out closes that session's live connections; sign-in through a gateway or
+  webhook is checked again every few hours.
 
 ## Developing it
 

@@ -11,9 +11,13 @@ import { parseConfig } from '../src/config.ts'
 import { openDatabase } from '../src/db.ts'
 import { createApp } from '../src/app.ts'
 import { jsonLogger, silentLogger } from '../src/util.ts'
+import { SYNC_FORMAT } from '../../src/core/schema.ts'
 import type { App } from '../src/app.ts'
 import type { Database } from '../src/db.ts'
 import type { Config } from '../src/config.ts'
+
+/** Where this version of the app connects. */
+const SYNC = `/sync?v=${SYNC_FORMAT}`
 
 export const freePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -175,7 +179,7 @@ export function provider(
   }
   const failures: string[] = []
   const websocket = new HocuspocusProviderWebsocket({
-    url: `${server.url.replace('http', 'ws')}/sync`,
+    url: `${server.url.replace('http', 'ws')}${SYNC}`,
     WebSocketPolyfill: Socket,
     delay: 50,
     minDelay: 50,
@@ -212,7 +216,7 @@ export async function waitFor(check: () => boolean, what = 'condition', timeoutM
 }
 
 /** Opens a raw WebSocket to /sync and reports how the upgrade went. */
-export function rawUpgrade(server: TestServer, headers: Record<string, string>, path = '/sync'): Promise<number> {
+export function rawUpgrade(server: TestServer, headers: Record<string, string>, path = SYNC): Promise<number> {
   return new Promise((resolve) => {
     const ws = new WebSocket(`${server.url.replace('http', 'ws')}${path}`, { headers })
     ws.on('open', () => {

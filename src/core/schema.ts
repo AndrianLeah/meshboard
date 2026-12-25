@@ -1,5 +1,6 @@
 // What a board item is: types, defaults, limits and how untrusted data (files, other peers,
 // the clipboard) is normalised. No DOM, no Yjs.
+import { clip } from './text.ts'
 import type { ColorKey, ItemData, ItemType, Reactions, ShapeType, LineEnd } from './types.ts'
 
 export const COLOR_KEYS: readonly ColorKey[] = ['yellow', 'orange', 'red', 'pink', 'purple', 'blue', 'green', 'gray']
@@ -33,12 +34,18 @@ export const DEFAULTS = {
 export const DEFAULT_TITLE = 'Untitled board'
 export const EXPORT_FORMAT = 'meshboard'
 export const EXPORT_VERSION = 2
+/**
+ * How boards look inside the shared document. Raise it with a change that an app still open from
+ * before would misread: such an app then stays apart (from peers and server) until it's reloaded.
+ * 2: an item's text is a Y.Text, not a string.
+ */
+export const SYNC_FORMAT = 2
 
 const LIMIT = 1e6
-const MAX_TEXT = 5000
+export const MAX_TEXT = 5000
 const MAX_POINTS = 4000
 const MAX_REACTIONS = 40
-const ID_MAX = 64
+export const ID_MAX = 64
 
 /** A finite number within ±1e6, or `d`. */
 const num = (v: unknown, d = 0): number => {
@@ -177,7 +184,7 @@ export function sanitizeItem(raw: unknown): ItemData | null {
     const src = imageSrc(raw.src)
     return src ? { ...box, type, src, alt: str(raw.alt, 200) } : null
   }
-  const text = str(raw.text, MAX_TEXT)
+  const text = typeof raw.text === 'string' ? clip(raw.text, MAX_TEXT) : ''
   if (type === 'text') return { ...box, type, text, fontSize: clamp(raw.fontSize, 10, 120, def.fontSize ?? 24) }
   if (type === 'note') return { ...box, type, text, reactions: sanitizeReactions(raw.reactions, raw.votes) }
   return { ...box, type, text }

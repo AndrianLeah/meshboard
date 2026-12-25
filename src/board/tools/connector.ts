@@ -55,14 +55,18 @@ export function moveConnectorEnd(ctx: ToolContext, arrow: ArrowItem, which: 'sta
       const target = under && under.id !== other ? under : null
       const patch =
         which === 'start' ? { from: target?.id || '', x1: p.x, y1: p.y } : { to: target?.id || '', x2: p.x, y2: p.y }
-      ctx.store.update({ [arrow.id]: patch })
+      ctx.store.preview({ [arrow.id]: patch })
       ctx.overlay({ target })
     },
     up() {
       ctx.overlay({ target: null })
+      ctx.store.commitPreview()
       ctx.store.stopCapturing()
     },
-    cancel: () => ctx.overlay({ target: null }),
+    cancel() {
+      ctx.overlay({ target: null })
+      ctx.store.preview(null)
+    },
   }
 }
 

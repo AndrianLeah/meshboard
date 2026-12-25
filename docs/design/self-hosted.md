@@ -130,16 +130,17 @@ _Considered instead:_
 
 ### 3. In the app, `connect()` is the seam
 
-`connect(store, token, options)` in [`src/sync/index.ts`](../../src/sync/index.ts) returns
-`{ ready, presence, peerCount, onError, destroy }`, and the board page only uses that. Server mode
-adds `src/sync/server.ts` with the same shape:
+`connect(store, token, options)` in [`src/sync/index.ts`](../../src/sync/index.ts) returns a
+`Connection`, and the board page only uses that. Server mode adds `src/sync/server.ts`, which returns
+the same plus a status:
 
 - `ready` still resolves when the browser's copy is loaded, so a board opens instantly and then
   catches up with the server.
 - `presence` is backed by awareness and keeps the `Presence` API (`peers`, `onPeers`, `onMove`),
   so cursors and avatars don't change.
 - `onError` reports server cases (`unauthorized`, `forbidden`, `offline`), and the join notice
-  gets matching states: connecting, no access, offline.
+  gets matching states: connecting, no access, offline. The status also says when the server has no
+  room for a change (`too-large`).
 
 Around it:
 

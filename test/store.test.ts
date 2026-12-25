@@ -84,6 +84,26 @@ test('z-order: front, back, one step forward and backward; frames stay below', (
   assert.ok(s.get(f))
 })
 
+test('one step forward or backward always moves, even between items at the same depth', () => {
+  const s = createStore({ id: 'a', name: 'A' })
+  const ids = ['a', 'b', 'c', 'd'].map((text) => s.create({ type: 'note', x: 0, y: 0, text }))
+  // two people adding a note at the same moment give both the same depth
+  s.update(Object.fromEntries(ids.map((id) => [id, { z: 1 }])))
+  const order = () => s.all().map((it) => it.id)
+  const start = order()
+  s.reorder([start[0]], 'forward')
+  assert.deepEqual(order(), [start[1], start[0], start[2], start[3]])
+  s.reorder([start[3]], 'backward')
+  assert.deepEqual(order(), [start[1], start[0], start[3], start[2]])
+
+  // back and forth between the same two neighbours halves the gap each time, until there is none
+  for (let i = 0; i < 200; i++) {
+    const [w, x, y, z] = order()
+    s.reorder([x], 'forward')
+    assert.deepEqual(order(), [w, y, x, z], `step ${i}`)
+  }
+})
+
 test('groups and locks', () => {
   const s = createStore({ id: 'a', name: 'A' })
   const a = s.create({ type: 'note', x: 0, y: 0 })
@@ -347,4 +367,98 @@ test('valid items come back exactly as written, and a moved stroke keeps its poi
   assert.equal(after.points, before.points, "a drag doesn't sanitise the points again")
   assert.ok(Object.isFrozen(after.points))
   assert.equal(s.get('n'), note, 'items the change did not touch keep their object')
+})
+
+// ---------- previews: a drag before it's written ----------
+
+test('a preview moves an item for the readers and writes nothing until it is committed', () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const id = s.create({ type: 'note', x: 0, y: 0, text: 'hi' })
+  s.stopCapturing()
+  let writes = 0
+  let shown = 0
+  s.doc.on('update', () => writes++)
+  s.onPreview(() => shown++)
+
+  for (let x = 1; x <= 50; x++) s.preview({ [id]: { x, y: x } })
+  assert.equal(get(s, id, 'note').x, 50)
+  assert.equal(s.all()[0], s.get(id), 'lists show the preview too')
+  assert.equal(shown, 50)
+  assert.equal(writes, 0)
+  assert.equal(s.items.get(id)!.get('x'), 0, 'the shared document still has the old place')
+
+  s.commitPreview()
+  assert.equal(writes, 1)
+  assert.equal(s.items.get(id)!.get('x'), 50)
+  assert.equal(get(s, id, 'note').x, 50)
+  s.undo()
+  assert.equal(get(s, id, 'note').x, 0, 'the whole drag is one undo step')
+})
+
+test('a cancelled preview leaves everything as it was', () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const id = s.create({ type: 'note', x: 5, y: 5 })
+  s.preview({ [id]: { x: 90 } })
+  s.preview(null)
+  assert.equal(get(s, id, 'note').x, 5)
+  s.commitPreview()
+  assert.equal(get(s, id, 'note').x, 5)
+})
+
+test('a preview only covers where an item is, and survives a change to the item', () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const id = s.create({ type: 'note', x: 0, y: 0, text: 'mine' })
+  s.preview({ [id]: { x: 40, text: 'not a place', locked: true } as never })
+  assert.deepEqual([get(s, id, 'note').text, get(s, id, 'note').locked], ['mine', false])
+  s.update({ [id]: { color: 'red' } })
+  assert.deepEqual([get(s, id, 'note').x, get(s, id, 'note').color], [40, 'red'])
+  s.remove([id])
+  assert.equal(s.get(id), null)
+  s.commitPreview()
+  assert.equal(s.get(id), null, 'an item deleted during the drag stays deleted')
+})
+
+test("teammates' previews show until they end; mine wins on an item we both drag", () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const a = s.create({ type: 'note', x: 0, y: 0 })
+  const b = s.create({ type: 'note', x: 0, y: 0 })
+  s.setPeerPreviews(new Map([['marco', { [a]: { x: 10 }, [b]: { x: 20 } }]]))
+  s.preview({ [b]: { x: 99 } })
+  assert.deepEqual([get(s, a, 'note').x, get(s, b, 'note').x], [10, 99])
+  const untouched = s.get(a)
+  s.setPeerPreviews(new Map([['marco', { [a]: { x: 10 }, [b]: { x: 20 } }]]))
+  assert.equal(s.get(a), untouched, 'the same preview again changes nothing')
+  s.preview(null)
+  s.setPeerPreviews(new Map())
+  assert.deepEqual([get(s, a, 'note').x, get(s, b, 'note').x], [0, 0])
+})
+
+test('dragging does not make the document grow with every pointer move', () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const ids = Array.from({ length: 20 }, (_, i) => s.create({ type: 'note', x: i * 220, y: 0 }))
+  const before = Y.encodeStateAsUpdate(s.doc).byteLength
+  for (let drag = 1; drag <= 10; drag++) {
+    for (let m = 1; m <= 180; m++) s.preview(Object.fromEntries(ids.map((id, i) => [id, { x: i * 220 + m, y: drag }])))
+    s.commitPreview()
+    s.stopCapturing()
+  }
+  const grown = Y.encodeStateAsUpdate(s.doc).byteLength - before
+  assert.ok(grown < 20_000, `10 drags of 20 notes added ${grown} bytes`)
+})
+
+test('duplicating by dragging is one undo step, however long the drag', () => {
+  const s = createStore({ id: 'me', name: 'Me' })
+  const id = s.create({ type: 'note', x: 0, y: 0 })
+  s.stopCapturing()
+  const [copy] = s.duplicate([id], 0)
+  s.preview({ [copy]: { x: 300 } })
+  s.stopCapturing() // as after a pause longer than the capture window
+  s.continueStep()
+  s.commitPreview()
+  assert.equal(get(s, copy, 'note').x, 300)
+  s.undo()
+  assert.deepEqual(
+    s.all().map((it) => it.id),
+    [id],
+  )
 })

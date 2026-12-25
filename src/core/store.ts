@@ -1,11 +1,16 @@
 // The shared board model on Yjs. Every item is a Y.Map inside `items`, so concurrent edits to
 // different fields merge cleanly. Reactions are a flat Y.Map keyed "<userId>:<emoji>" (value: the
-// time of the reaction), so two people reacting at once never overwrite each other.
+// time of the reaction), so two people reacting at once never overwrite each other. An item's text
+// is a Y.Text, so two people typing in the same note both keep their words.
 import * as Y from 'yjs'
-import { DEFAULT_TITLE, isItemId, sanitizeItem } from './schema.ts'
+import { DEFAULT_TITLE, MAX_TEXT, isItemId, sanitizeItem } from './schema.ts'
 import type { ItemData } from './types.ts'
 import { arrowEnds } from './geometry.ts'
+import { hash53 } from './hash.ts'
 import { randomId } from './identity.ts'
+import { cleanPreview, samePlace } from './preview.ts'
+import type { Place, Preview } from './preview.ts'
+import { clip, rebase, splice } from './text.ts'
 import type { Item, ItemPatch, NewItem, Reactions, User } from './types.ts'
 
 export type ReorderMode = 'front' | 'back' | 'forward' | 'backward'
@@ -47,6 +52,11 @@ export function createStore(me: User) {
   const users = doc.getMap<string>('users')
   const undoManager = new Y.UndoManager([items, meta], { captureTimeout: 400 })
 
+  // drags in progress, shown over the document (see preview.ts)
+  let myPreview: Preview | null = null
+  let peerPlaces: ReadonlyMap<string, Place> = new Map()
+  const previewListeners = new Set<(mine: boolean) => void>()
+
   /**
    * The item under `id` as everyone sees it. Other peers can write anything into the doc, so it
    * goes through the same limits as a file or the clipboard; an item that can't be repaired (bad
@@ -61,7 +71,9 @@ export function createStore(me: User) {
     })
     const r = raw.reactions
     raw.reactions = r instanceof Y.Map ? groupReactions(r.toJSON()) : {}
+    if (raw.text instanceof Y.Text) raw.text = raw.text.toString()
     delete raw.votes // v1 votes count once migrate() has turned them into reactions
+    Object.assign(raw, peerPlaces.get(id), myPreview?.[id])
     const it = sanitizeItem(raw)
     return it && Object.freeze({ ...it, id })
   }
@@ -113,7 +125,7 @@ export function createStore(me: User) {
     const m: ItemMap = new Y.Map()
     items.set(id, m)
     for (const [k, v] of Object.entries(it)) {
-      if (k !== 'id' && k !== 'reactions') m.set(k, v)
+      if (k !== 'id' && k !== 'reactions') m.set(k, k === 'text' ? new Y.Text(v as string) : v)
     }
     if (it.type === 'note') {
       const r = new Y.Map<number>()
@@ -135,18 +147,100 @@ export function createStore(me: User) {
     return id
   }
 
+  /**
+   * An item's shared text. Boards from before text could merge hold a string: it's converted at its
+   * first edit, and two people converting the same string at once must end up in the same Y.Text, or
+   * one would lose what they type. So the conversion is written as a client whose id comes from the
+   * string being replaced: everyone writes the very same change, and Yjs keeps it once. It's a change
+   * of its own, before the edit: undo leaves it alone.
+   */
+  function textOf(m: ItemMap): Y.Text {
+    const current = m.get('text')
+    if (current instanceof Y.Text) return current
+    const { client, clock } = (m._map.get('text') ?? m._item!).id
+    const text = new Y.Text(typeof current === 'string' ? current : '')
+    const mine = doc.clientID
+    doc.transact(() => {
+      doc.clientID = hash53(new TextEncoder().encode(`${client}:${clock}`))
+      try {
+        m.set('text', text)
+      } finally {
+        doc.clientID = mine
+      }
+    }, 'migrate')
+    return text
+  }
+
+  /**
+   * I typed: my editor showed `from` and now shows `to`. Only what I changed is written, where it
+   * belongs in the text as it is by now.
+   */
+  function typeText(id: string, from: string, to: string) {
+    const m = items.get(id)
+    if (!(m instanceof Y.Map) || from === to) return
+    const text = textOf(m)
+    const now = text.toString()
+    const mine = splice(from, clip(to, MAX_TEXT))
+    transact(() => {
+      for (const { at, remove, insert } of from === now ? [mine] : rebase(mine, splice(from, now))) {
+        if (remove) text.delete(at, remove)
+        if (insert) text.insert(at, insert)
+      }
+    })
+  }
+
   /** Changes fields of several items, as one transaction. */
   function update(patches: Record<string, ItemPatch>) {
+    for (const [id, { text }] of Object.entries(patches)) {
+      const m = items.get(id)
+      if (typeof text === 'string' && m instanceof Y.Map) textOf(m)
+    }
     transact(() => {
       for (const [id, patch] of Object.entries(patches)) {
         const m = items.get(id)
         if (!(m instanceof Y.Map)) continue
         for (const [k, v] of Object.entries(patch)) {
           if (READ_ONLY.has(k)) continue
-          if (m.get(k) !== v) m.set(k, v)
+          if (k === 'text') typeText(id, textOf(m).toString(), String(v))
+          else if (m.get(k) !== v) m.set(k, v)
         }
       }
     })
+  }
+
+  // ---------- previews: drags before they're written ----------
+
+  function showPreview(ids: Iterable<string>, mine: boolean) {
+    for (const id of ids) refresh(id)
+    previewListeners.forEach((fn) => fn(mine))
+  }
+
+  /** Shows items somewhere else without writing it: each call replaces the last, null drops it. */
+  function preview(patches: Preview | null) {
+    const before = myPreview
+    if (!before && !patches) return
+    myPreview = cleanPreview(patches)
+    showPreview(new Set([...Object.keys(before ?? {}), ...Object.keys(myPreview ?? {})]), true)
+  }
+
+  /** Writes the preview, as one change. */
+  function commitPreview() {
+    if (!myPreview) return
+    update(myPreview)
+    preview(null)
+  }
+
+  /** Teammates' previews, by any key that tells them apart. Mine wins on an item we both drag. */
+  function setPeerPreviews(previews: ReadonlyMap<string, Preview>) {
+    if (!previews.size && !peerPlaces.size) return
+    const before = peerPlaces
+    const next = new Map<string, Place>()
+    for (const p of previews.values()) for (const [id, place] of Object.entries(p)) next.set(id, place)
+    const changed = [...new Set([...before.keys(), ...next.keys()])].filter(
+      (id) => before.has(id) !== next.has(id) || !samePlace(before.get(id), next.get(id)),
+    )
+    peerPlaces = next
+    if (changed.length) showPreview(changed, false)
   }
 
   /** Deletes items and the connectors attached to them. Returns every deleted id. */
@@ -207,6 +301,7 @@ export function createStore(me: User) {
         const order = up ? [...picked].reverse() : picked
         const z = new Map(layer.map((it) => [it.id, it.z]))
         const seq = [...layer]
+        let room = true
         for (const it of order) {
           const i = seq.findIndex((s) => s.id === it.id)
           const j = up ? i + 1 : i - 1
@@ -215,10 +310,13 @@ export function createStore(me: User) {
           const past = z.get(seq[j].id)!
           const beyond = k >= 0 && k < seq.length ? z.get(seq[k].id)! : past + (up ? 2 : -2)
           const nz = (past + beyond) / 2
+          if (nz === past || nz === beyond) room = false
           z.set(it.id, nz)
           patches[it.id] = { z: nz }
           ;[seq[i], seq[j]] = [seq[j], seq[i]]
         }
+        // nothing fits between two items at the same depth: number the layer again, in its new order
+        if (!room) seq.forEach((it, i) => (patches[it.id] = { z: min + i }))
       }
     }
     update(patches)
@@ -364,6 +462,19 @@ export function createStore(me: User) {
     all,
     create,
     update,
+    typeText,
+    preview,
+    commitPreview,
+    setPeerPreviews,
+    /** what I'm dragging, for presence */
+    get myPreview() {
+      return myPreview
+    },
+    /** Calls `fn` when a preview changes (`mine`, or a teammate's). Returns the unsubscribe function. */
+    onPreview(fn: (mine: boolean) => void) {
+      previewListeners.add(fn)
+      return () => void previewListeners.delete(fn)
+    },
     remove,
     toggleReaction,
     reorder,
@@ -390,6 +501,8 @@ export function createStore(me: User) {
       return () => events.forEach((e) => undoManager.off(e, fn))
     },
     stopCapturing: () => undoManager.stopCapturing(),
+    /** The next change joins the last undo step, however long ago that was. */
+    continueStep: () => void (undoManager.lastChange = Date.now()),
     clearHistory: () => undoManager.clear(),
   }
 }

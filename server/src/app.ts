@@ -19,6 +19,7 @@ import { createUserCache, purgeExpiredSessions } from './users.ts'
 import { HttpError, clientIp, createLimiter, rateKey, redirect, securityHeaders, sendJson } from './http.ts'
 import type { Ctx } from './http.ts'
 import type { Logger } from './util.ts'
+import { SYNC_FORMAT } from '../../src/core/schema.ts'
 
 export interface AppDeps {
   db: Db
@@ -159,6 +160,9 @@ export function createApp(config: Config, deps: AppDeps) {
       if (!viewer) return refuse(socket, 401)
       // API tokens are for the JSON API, not for live editing
       if (viewer.scopes) return refuse(socket, 403)
+      // a tab open since before an upgrade would misread the board: it stays offline until reloaded,
+      // and its changes, kept in the browser, are sent then
+      if (url.searchParams.get('v') !== String(SYNC_FORMAT)) return refuse(socket, 426)
       sync.upgrade(req, socket, head, viewer)
     })().catch((err) => {
       log('error', 'WebSocket upgrade failed', { error: String(err) })
