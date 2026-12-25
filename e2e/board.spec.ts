@@ -36,6 +36,20 @@ test('quick-add places the next note beside the selected one, ready to type', as
   expect(b.x).toBeGreaterThan(a.x + a.width)
 })
 
+test('double-clicking a note edits it, selected or not', async ({ page }) => {
+  await createBoard(page)
+  const note = await addNote(page, 500, 400, 'First')
+  await note.dblclick()
+  await page.keyboard.type(' draft')
+  await page.keyboard.press('Escape')
+  await page.mouse.click(900, 600) // nothing selected
+  await page.locator('.item--note').dblclick()
+  await page.keyboard.type(' done')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.item--note')).toHaveCount(1)
+  await expect(page.locator('.note__text')).toHaveText('First draft done')
+})
+
 test('reactions: pick from the searchable picker, click the chip to take it back', async ({ page }) => {
   await createBoard(page)
   const note = await addNote(page, 500, 400, 'Demo went well')
@@ -142,6 +156,44 @@ test('a board created from the example file has every item', async ({ page }) =>
   await expect(page.locator('.board__connectors .connector')).toHaveCount(3)
   await expect(page.locator('[data-reaction]').first()).toBeVisible()
   await expect(page.getByLabel('Board title')).toHaveValue('Sprint 42 retro')
+})
+
+test('a large board opens without laying the page out again for every note', async ({ page }) => {
+  const items = Array.from({ length: 300 }, (_, i) => ({
+    id: `n${i}`,
+    type: 'note',
+    x: (i % 20) * 224,
+    y: Math.floor(i / 20) * 224,
+    text: `Note ${i}: ${'a few words the team wrote '.repeat(1 + (i % 7))}`,
+  }))
+  const file = { format: 'meshboard', version: 2, title: 'Large', users: {}, items }
+  await page.goto('/')
+  await page.getByPlaceholder('How others will see you').fill('Anna')
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByText('Open an exported file').click()
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const layouts = async () =>
+    (await cdp.send('Performance.getMetrics')).metrics.find((m) => m.name === 'LayoutCount')!.value
+  const before = await layouts()
+  await (
+    await chooser
+  ).setFiles({
+    name: 'large.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(file)),
+  })
+  await expect(page.locator('.item--note')).toHaveCount(300)
+  await page.waitForTimeout(500)
+  expect((await layouts()) - before).toBeLessThan(120)
+  // long texts are smaller than short ones, and none is cut off
+  const texts = page.locator('.note__text')
+  const size = (i: number) => texts.nth(i).evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+  expect(await size(0)).toBeGreaterThan(await size(6))
+  const cut = await texts.evaluateAll(
+    (all) => all.filter((el) => el.scrollHeight > el.parentElement!.clientHeight + 1).length,
+  )
+  expect(cut).toBe(0)
 })
 
 test('a board opened from its link says where its content is until there is some', async ({ page }) => {

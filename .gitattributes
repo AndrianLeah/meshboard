@@ -1,3 +1,6 @@
+# Every text file has LF endings on every system: Prettier checks it, and git on Windows would write CRLF.
+* text=auto eol=lf
+
 # Design sources and boards are large binaries: Git LFS keeps them out of the normal history.
 # Only the mockup folder is covered, so the app's own assets stay ordinary files the build can read.
 *.figcraft filter=lfs diff=lfs merge=lfs -text

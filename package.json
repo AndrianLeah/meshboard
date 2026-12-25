@@ -16,8 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.sw.json && tsc -p tsconfig.node.json && tsc -p server/tsconfig.json",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\" \"server/test/*.test.ts\"",
-    "test:coverage": "node --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"server/src/**\" --test-coverage-exclude=\"server/src/main.ts\" --test-coverage-exclude=\"server/src/cli.ts\" --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=75 \"test/*.test.ts\" \"server/test/*.test.ts\"",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-timeout=120000 \"test/*.test.ts\" \"server/test/*.test.ts\"",
+    "test:coverage": "node --disable-warning=ExperimentalWarning --test --test-timeout=120000 --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"server/src/**\" --test-coverage-exclude=\"server/src/main.ts\" --test-coverage-exclude=\"server/src/cli.ts\" --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=75 \"test/*.test.ts\" \"server/test/*.test.ts\"",
     "test:e2e": "playwright test",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage"
   },

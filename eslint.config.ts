@@ -39,6 +39,19 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
   },
   {
+    // the shared document remembers every value: a gesture is previewed, and written once on release
+    files: ['src/board/tools/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Property[key.name="move"] CallExpression[callee.property.name="update"]',
+          message: 'Show it with store.preview() and write it in up() with store.commitPreview().',
+        },
+      ],
+    },
+  },
+  {
     files: ['src/app/sw.ts'],
     languageOptions: { globals: globals.serviceworker },
   },

@@ -48,7 +48,8 @@ PLAYWRIGHT_CHANNEL=chrome npm run test:e2e
 ```
 
 The end-to-end tests stay off the network. Peer-to-peer is covered by the unit tests, which sync
-stores through an in-memory room ([`test/sync.test.ts`](test/sync.test.ts)).
+stores through an in-memory room ([`test/sync.test.ts`](test/sync.test.ts)), and by one that connects
+real browsers through a relay inside the test ([`e2e/relay.spec.ts`](e2e/relay.spec.ts)).
 
 ## Where things live
 
@@ -59,7 +60,7 @@ stores through an in-memory room ([`test/sync.test.ts`](test/sync.test.ts)).
 | [`src/board/`](src/board/) | The canvas: view (pan, zoom), renderers, overlay, one file per tool, and the actions the commands call |
 | [`src/commands/`](src/commands/) | Every action by id, and the one shortcut table behind keys, tooltips and the shortcuts panel |
 | [`src/ui/`](src/ui/) | Toolbar, context bar, menus, emoji picker. The design system's primitives are in [`src/ui/ds/`](src/ui/ds/) and its styles in [`src/styles/ds/`](src/styles/ds/) |
-| [`src/pages/`](src/pages/) | The home screen, the self-hosted dashboard and the board screen, which put the pieces together |
+| [`src/pages/`](src/pages/) | The home screen, the self-hosted dashboard and the board screen (its parts are in `board/`), which put the pieces together |
 | [`src/hosted/`](src/hosted/) | The self-hosted server's API, as the app calls it |
 | [`server/`](server/) | The self-hosted server: settings, sign-in, access rules, the API, live sync, its database. Tests in `server/test/` run it over real HTTP and WebSockets |
 | [`src/app/`](src/app/) | The install prompt and the offline service worker |
@@ -79,11 +80,23 @@ limits, and test it in [`test/schema.test.ts`](test/schema.test.ts).
 - **Everything in English:** code, comments, UI text, commit messages, issues and pull requests.
 - **Tests for new behaviour.** Logic gets unit tests in `test/`; a change people can see on the
   board gets an end-to-end test in `e2e/` when it's practical. Bug fixes come with a test that
-  fails without the fix.
+  fails without the fix. Wait for what you expect (`until()`), not for a fixed time, and join boards
+  with `joinFor()`, which leaves them even when the test fails.
 - **The app stays serverless by default.** The public build talks to no service of ours: no
   analytics, no trackers. The self-hosted server lives in [`server/`](server/), is opt-in, and the
   app only uses it when a server answers `config.json`. New dependencies need a good reason,
   because everything in the app ships to every browser.
+- **Write to the board once per gesture.** The shared document keeps a trace of every value it was
+  ever given, so writing each pointer move makes boards grow with every drag. Show the gesture with
+  `store.preview()`, which teammates see through presence, and write it on release with
+  `store.commitPreview()`. ESLint refuses `store.update()` in a tool's `move`.
+- **Never replace a text, change it.** `store.typeText()` writes only what was typed, so two people
+  in the same note both keep their words.
+- **Raise `SYNC_FORMAT`** (in [`src/core/schema.ts`](src/core/schema.ts)) when an app still open from
+  before would misread the shared document. Peers and the server then keep it apart until it's
+  reloaded, and boards from before must still open.
+- **Read sizes together, then write.** Reading an element's size between two changes makes the browser
+  lay the whole page out again; an end-to-end test counts the layouts of a large board.
 - **The server trusts nothing it receives.** Check who is asking (`roleFor` in
   [`server/src/access.ts`](server/src/access.ts)) before every read or change, bind every SQL
   value through Kysely, and add a test that tries the request as someone who shouldn't succeed.

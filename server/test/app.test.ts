@@ -4,6 +4,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import * as Y from 'yjs'
 import { createStore } from '../../src/core/store.ts'
+import { exportBoard } from '../../src/core/transfer.ts'
 import { client, guest, provider, rawUpgrade, startServer, waitFor } from './helpers.ts'
 import type { Client, TestServer } from './helpers.ts'
 import type { BoardSummary } from '../src/boards.ts'
@@ -279,6 +280,7 @@ test("live sync refuses other sites, strangers and boards you can't open", async
   assert.equal(await rawUpgrade(server, { origin: 'https://evil.example', cookie }), 403)
   assert.equal(await rawUpgrade(server, { origin: server.origin }), 401)
   assert.equal(await rawUpgrade(server, { origin: server.origin, cookie }, '/other'), 404)
+  assert.equal(await rawUpgrade(server, { origin: server.origin, cookie }, '/sync'), 426, 'an app from before')
   assert.equal(await rawUpgrade(server, { origin: server.origin, cookie }), 101)
   const m = provider(server, marco, board.id)
   await m.denied()
@@ -353,6 +355,26 @@ test('presence says who you are, not what your app claims', async () => {
   m.destroy()
 })
 
+test('a drag travels as presence from who can edit, never from a viewer', async () => {
+  const board = await create(anna, { title: 'Dragging', access: 'view' })
+  const a = provider(server, anna, board.id)
+  const m = provider(server, marco, board.id)
+  await Promise.all([a.synced(), m.synced()])
+  const drag = { n1: { x: 10, y: 20, text: 'no' } }
+  a.provider.awareness!.setLocalStateField('peer', { x: 1, y: 1, drag })
+  m.provider.awareness!.setLocalStateField('peer', { x: 2, y: 2, drag })
+  const at = (who: typeof a, x: number) =>
+    [...who.provider.awareness!.getStates().entries()]
+      .filter(([id]) => id !== who.provider.awareness!.clientID)
+      .map(([, s]) => s.peer as Record<string, unknown> | undefined)
+      .find((p) => p?.x === x)
+  await waitFor(() => Boolean(at(m, 1) && at(a, 2)), 'presence both ways')
+  assert.deepEqual(at(m, 1)!.drag, { n1: { x: 10, y: 20 } })
+  assert.equal(at(a, 2)!.drag, undefined)
+  a.destroy()
+  m.destroy()
+})
+
 test('signing out, or a session that ends, closes its live connections', async () => {
   const giulia = await guest(server, 'Giulia')
   const board = await create(giulia, { title: 'Closing time' })
@@ -391,6 +413,101 @@ test("a board can't grow past its limit between saves", async () => {
     const state = await small.app.sync.state(board.id)
     assert.ok((state?.byteLength ?? 0) <= 100_000, `kept ${state?.byteLength} bytes`)
   } finally {
+    await small.stop()
+  }
+})
+
+test('a full board still opens for others, with what was saved', async () => {
+  const small = await startServer({ MAX_BOARD_BYTES: '100000' })
+  const open: Array<{ destroy: () => void }> = []
+  const join = async (name: string, boardId: string) => {
+    const store = createStore({ id: name, name })
+    const p = provider(small, await guest(small, name), boardId, store.doc)
+    open.push(p)
+    await p.synced()
+    return { store, ...p }
+  }
+  try {
+    const owner = await guest(small, 'Owner')
+    const board = (await owner.post('api/v1/boards', { title: 'Full', access: 'edit' })).body as BoardSummary
+    const anna = await join('Anna', board.id)
+    await join('Marco', board.id) // stays on the board: the server keeps it in memory
+    const text = 'x'.repeat(4900)
+    const ids = Array.from({ length: 19 }, () => anna.store.create({ type: 'note', x: 0, y: 0, text }))
+    await waitFor(() => !anna.provider.hasUnsyncedChanges, 'the first notes at the server')
+    // two notes too many, and Anna's app keeps trying to send them
+    for (let i = 0; i < 2; i++) anna.store.create({ type: 'note', x: 0, y: 0, text })
+    await new Promise((r) => setTimeout(r, 400))
+
+    const giulia = await join('Giulia', board.id)
+    assert.ok(
+      ids.every((id) => giulia.store.get(id)),
+      'the notes from before are there',
+    )
+    // making room lets Anna's changes in
+    anna.store.remove(ids.slice(0, 5))
+    await waitFor(() => giulia.store.all().length === 16, "Anna's changes, once there's room")
+  } finally {
+    open.forEach((c) => c.destroy())
+    await small.stop()
+  }
+})
+
+test("an import that doesn't fit is refused, and the board stays as it was", async () => {
+  const small = await startServer({ MAX_BOARD_BYTES: '100000' })
+  try {
+    const owner = await guest(small, 'Owner')
+    const board = (await owner.post('api/v1/boards', { title: 'Import' })).body as BoardSummary
+    const big = createStore({ id: 'big', name: 'Big' })
+    for (let i = 0; i < 30; i++) big.create({ type: 'note', x: 0, y: 0, text: 'x'.repeat(4900) })
+    const res = await owner.post(`api/v1/boards/${board.id}/import`, exportBoard(big))
+    assert.equal(res.status, 413)
+    const state = await small.app.sync.state(board.id)
+    assert.ok((state?.byteLength ?? 0) < 1000)
+  } finally {
+    await small.stop()
+  }
+})
+
+test("cursors don't count towards a board's size", async () => {
+  const small = await startServer({ MAX_BOARD_BYTES: '100000' })
+  const open: Array<{ destroy: () => void }> = []
+  try {
+    const owner = await guest(small, 'Owner')
+    const board = (await owner.post('api/v1/boards', { title: 'Busy' })).body as BoardSummary
+    const p = provider(small, owner, board.id)
+    open.push(p)
+    await p.synced()
+    const closes: number[] = []
+    p.provider.configuration.websocketProvider.on('close', ({ event }: { event: CloseEvent }) =>
+      closes.push(event.code),
+    )
+    for (let x = 0; x < 1500; x++) p.provider.awareness!.setLocalStateField('peer', { x, y: x, pad: 'x'.repeat(100) })
+    await new Promise((r) => setTimeout(r, 500))
+    assert.deepEqual(closes, [])
+  } finally {
+    open.forEach((c) => c.destroy())
+    await small.stop()
+  }
+})
+
+test('one change too large to send closes the connection with a code the app knows', async () => {
+  const small = await startServer({ MAX_MESSAGE_BYTES: '64000' })
+  const owner = await guest(small, 'Owner')
+  const board = (await owner.post('api/v1/boards', { title: 'Import' })).body as BoardSummary
+  const store = createStore({ id: 'owner', name: 'Owner' })
+  const p = provider(small, owner, board.id, store.doc)
+  try {
+    await p.synced()
+    const codes: number[] = []
+    p.provider.configuration.websocketProvider.on('close', ({ event }: { event: CloseEvent }) => codes.push(event.code))
+    store.doc.transact(() => {
+      for (let i = 0; i < 20; i++) store.create({ type: 'note', x: 0, y: 0, text: 'x'.repeat(4900) })
+    })
+    await waitFor(() => codes.length > 0, 'the refusal')
+    assert.equal(codes[0], 1009)
+  } finally {
+    p.destroy()
     await small.stop()
   }
 })

@@ -1,4 +1,5 @@
 // The board's domain types, shared by every layer. Items are discriminated by `type`.
+import type { Preview } from './preview.ts'
 
 export type ColorKey = 'yellow' | 'orange' | 'red' | 'pink' | 'purple' | 'blue' | 'green' | 'gray'
 export type ShapeType = 'rect' | 'ellipse' | 'triangle' | 'diamond'
@@ -136,6 +137,8 @@ export interface Peer {
   name: string
   x: number | null
   y: number | null
+  /** what they're dragging right now, and where to */
+  drag?: Preview
 }
 
 /** A board file. `items` is untrusted until sanitised. */

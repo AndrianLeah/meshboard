@@ -76,6 +76,7 @@ const BOARD_COLUMNS = [
 ] as const
 
 const MEMBERS_SHOWN = 5
+const tooLarge = () => new HttpError(413, 'too-large', 'The board is too large')
 
 export interface BoardsDeps {
   db: Db
@@ -321,7 +322,7 @@ export function createBoards({ db, config, sync, webhooks }: BoardsDeps) {
       const title = text(input.title, 200)
       if (title) store.setTitle(title)
       const state = Y.encodeStateAsUpdate(store.doc)
-      if (state.byteLength > config.maxBoardBytes) throw new HttpError(413, 'too-large', 'The board is too large')
+      if (state.byteLength > config.maxBoardBytes) throw tooLarge()
       const { title: finalTitle, preview } = describe(state)
       const id = randomToken(16)
       const now = Date.now()
@@ -501,6 +502,7 @@ export function createBoards({ db, config, sync, webhooks }: BoardsDeps) {
       try {
         const before = Y.encodeStateVector(copy.doc)
         added = importBoard(copy, data).length
+        if (Y.encodeStateAsUpdate(copy.doc).byteLength > config.maxBoardBytes) throw tooLarge()
         const change = Y.encodeStateAsUpdate(copy.doc, before)
         Y.applyUpdate(doc, change)
       } finally {

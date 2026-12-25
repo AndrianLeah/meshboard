@@ -40,6 +40,7 @@ function setup() {
     },
     colorFor: (kind) => colors[kind] || 'yellow',
     measure() {},
+    textHeight: () => null,
     overlay: unused,
     setTool: unused,
     startEditing: unused,

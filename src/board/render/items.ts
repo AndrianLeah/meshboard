@@ -1,7 +1,8 @@
 // Draws board items (everything but connectors) as DOM: sticky notes, shapes, text, frames and
 // pen strokes. Each node is repainted only when what it shows changes, and keeps its element.
 import { h, svg, cls, reactionChip, iconChip } from '../../ui/ds/index.ts'
-import { fitText } from '../text-fit.ts'
+import { createTextEditor, syncTextEditor } from '../text-editor.ts'
+import { fitTexts } from '../text-fit.ts'
 import type { Store } from '../../core/store.ts'
 import type {
   BoxItem,
@@ -19,7 +20,8 @@ import type {
 
 /** The callbacks of the text being edited, provided by the board. */
 export interface EditorHooks {
-  onInput(id: string, text: string): void
+  /** the editor showed `from` and now shows `to`; returns the item's text with that in it */
+  onInput(id: string, from: string, to: string): string
   onKeyDown(id: string, e: KeyboardEvent): void
   onBlur(id: string): void
 }
@@ -80,39 +82,6 @@ function contentKey(it: BoxItem, state: string): string {
   return JSON.stringify([rest, state])
 }
 
-/** An editable text box: plain text only, focus and caret handled by the board. */
-function editable(
-  className: string,
-  text: string,
-  {
-    onInput,
-    onKeyDown,
-    onBlur,
-    label,
-  }: { onInput: (text: string) => void; onKeyDown: (e: KeyboardEvent) => void; onBlur: () => void; label: string },
-): HTMLDivElement {
-  const el = h('div', {
-    class: cls(className, 'is-editing'),
-    role: 'textbox',
-    'aria-label': label,
-    'aria-multiline': 'true',
-  })
-  try {
-    el.contentEditable = 'plaintext-only'
-  } catch {
-    el.contentEditable = 'true'
-  }
-  el.textContent = text
-  el.addEventListener('input', () => onInput(el.innerText.replace(/\n$/, '')))
-  el.addEventListener('keydown', onKeyDown)
-  el.addEventListener('blur', onBlur)
-  el.addEventListener('paste', (e) => {
-    e.preventDefault()
-    document.execCommand('insertText', false, e.clipboardData?.getData('text/plain') || '')
-  })
-  return el
-}
-
 interface RenderedNode {
   el: ItemElement | null
   /** the item as last drawn (the store's frozen object: compared by identity) */
@@ -127,6 +96,8 @@ export function createItemsRenderer(
   ctx: { store: Store; me: User; editor: EditorHooks; canShowImage?: (src: string) => boolean },
 ) {
   const nodes = new Map<string, RenderedNode>()
+  /** notes painted in this render, to size their text once they're all in the document */
+  let toFit: Array<{ root: HTMLElement; text: string }> = []
   const { store, me } = ctx
 
   function render(list: readonly Item[], { selection, editingId }: { selection: Set<string>; editingId?: string }) {
@@ -173,6 +144,7 @@ export function createItemsRenderer(
         nodes.delete(id)
       }
     }
+    fitNotes()
   }
 
   function noteNames(it: NoteItem): NoteNames {
@@ -202,19 +174,24 @@ export function createItemsRenderer(
   }
 
   const editor = (it: { id: string; text: string }, className: string, label: string) =>
-    editable(className, it.text || '', {
+    createTextEditor({
+      className,
       label,
-      onInput: (text) => ctx.editor.onInput(it.id, text),
+      text: it.text,
+      onInput: (from, to) => ctx.editor.onInput(it.id, from, to),
       onKeyDown: (e) => ctx.editor.onKeyDown(it.id, e),
       onBlur: () => ctx.editor.onBlur(it.id),
     })
 
-  /** Keeps a live editor (and its caret) across repaints of the same item. */
-  const liveEditor = (el: HTMLElement | null, selector: string) =>
-    el ? el.querySelector<HTMLElement>(`${selector}.is-editing`) : null
+  /** Keeps a live editor (and its caret) across repaints of the same item, with its latest text. */
+  function liveEditor(el: HTMLElement | null, selector: string, text: string): HTMLElement | null {
+    const box = el?.querySelector<HTMLElement>(`${selector}.is-editing`) ?? null
+    if (box) syncTextEditor(box, text)
+    return box
+  }
 
   function paintNote(el: HTMLElement | null, it: NoteItem, { index, editing, selected }: PaintState): HTMLElement {
-    const keep = editing ? liveEditor(el, '.note__text') : null
+    const keep = editing ? liveEditor(el, '.note__text', it.text) : null
     const root = el || h('div', { dataset: { id: it.id } })
     root.className = cls(
       'item item--note',
@@ -245,27 +222,31 @@ export function createItemsRenderer(
     )
     if (keep) {
       root.querySelector('.note__footer')?.replaceWith(footer)
-      fitNote(root, keep.innerText)
+      toFit.push({ root, text: it.text })
       return root
     }
     const text = editing
       ? editor(it, 'note__text', 'Sticky note text')
       : h('div', { class: 'note__text', text: it.text || '' })
     root.replaceChildren(h('div', { class: 'note__body' }, text), footer)
-    // sizes need layout: measure once the node is in the document
-    queueMicrotask(() => fitNote(root, it.text || ''))
+    toFit.push({ root, text: it.text })
     return root
   }
 
-  function fitNote(root: HTMLElement, text: string) {
-    const body = root.querySelector<HTMLElement>('.note__body')
-    const textEl = root.querySelector<HTMLElement>('.note__text')
-    if (!body || !textEl || !root.isConnected) return
-    textEl.style.fontSize = `${fitText(text, body.clientWidth, body.clientHeight)}px`
+  /** Reads every box, then writes every size: one after the other they'd cost a layout per note. */
+  function fitNotes() {
+    const boxes = toFit.map(({ root, text }) => {
+      const body = root.querySelector<HTMLElement>('.note__body')!
+      return { text, w: body.clientWidth, h: body.clientHeight }
+    })
+    fitTexts(boxes).forEach((size, i) => {
+      toFit[i].root.querySelector<HTMLElement>('.note__text')!.style.fontSize = `${size}px`
+    })
+    toFit = []
   }
 
   function paintShape(el: HTMLElement | null, it: ShapeItem, { index, editing, selected }: PaintState): HTMLElement {
-    const keep = editing ? liveEditor(el, '.shape__label') : null
+    const keep = editing ? liveEditor(el, '.shape__label', it.text) : null
     const root = el || h('div', { dataset: { id: it.id } })
     root.className = cls(
       'item item--shape',
@@ -292,7 +273,7 @@ export function createItemsRenderer(
   }
 
   function paintText(el: HTMLElement | null, it: TextItem, { index, editing, selected }: PaintState): HTMLElement {
-    const keep = editing ? liveEditor(el, '.text__content') : null
+    const keep = editing ? liveEditor(el, '.text__content', it.text) : null
     const root = el || h('div', { dataset: { id: it.id } })
     root.className = cls(
       'item item--text',
@@ -313,7 +294,7 @@ export function createItemsRenderer(
   }
 
   function paintFrame(el: HTMLElement | null, it: FrameItem, { index, editing, selected }: PaintState): HTMLElement {
-    const keep = editing ? liveEditor(el, '.frame__title') : null
+    const keep = editing ? liveEditor(el, '.frame__title', it.text) : null
     const root = el || h('div')
     root.className = cls('item item--frame', selected && 'is-selected', it.locked && 'is-locked')
     place(root, it, index)

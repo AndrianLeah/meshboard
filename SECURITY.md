@@ -59,8 +59,8 @@ live, or for 90 days, whichever comes first.
   treated as hostile. Items from files, the clipboard and other peers are normalised by
   `sanitizeItem` in [`src/core/schema.ts`](src/core/schema.ts) (known types only, numbers clamped,
   text and lists capped; the board skips an item it can't repair), presence is cleaned in
-  [`src/sync/presence.ts`](src/sync/presence.ts), and text is always rendered as text, never as
-  HTML.
+  [`src/sync/presence.ts`](src/sync/presence.ts), the items a teammate is dragging included, and
+  text is always rendered as text, never as HTML.
 
 ## The self-hosted server
 
@@ -77,8 +77,8 @@ decides.
   narrowed to their scopes.
 - **Every request is checked.** The role on a board (owner, editor, viewer) comes from
   [`server/src/access.ts`](server/src/access.ts); a board someone can't open answers 404. Live sync
-  checks the same rules for every board, makes viewers' connections read-only (their changes are
-  dropped), and reconnects everyone when access changes.
+  checks the same rules for every board, makes viewers' connections read-only (their changes and
+  drags are dropped), and reconnects everyone when access changes.
 - **Cross-site requests are refused:** changes need a JSON body and this server's `Origin`, and the
   WebSocket checks the `Origin` before it opens.
 - **Its own database, bound parameters only** (Kysely), and no access to any other database.

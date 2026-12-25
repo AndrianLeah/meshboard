@@ -2,13 +2,17 @@
 // peer when two can't connect; public Nostr relays are only used for peers to find each other,
 // and they see a handshake encrypted with the token's secret, never the board's content.
 import * as Y from 'yjs'
+import { hash53 } from '../core/hash.ts'
+import { SYNC_FORMAT } from '../core/schema.ts'
 import { joinTrysteroRoom } from './room.ts'
 import type { JoinRoom, RoomError, RoomLike } from './room.ts'
 
-const APP_ID = 'meshboard/v1'
+/** Peers on different formats don't meet: an app from before would read the board wrong. */
+const APP_ID = `meshboard/v${SYNC_FORMAT}`
 const REMOTE = Symbol('remote')
 const FLUSH_MS = 30
 const CONNECT_GRACE_MS = 5000
+const CHECK_MS = 15_000
 
 const toBytes = (data: unknown): Uint8Array | null => {
   if (data instanceof Uint8Array) return data
@@ -17,6 +21,12 @@ const toBytes = (data: unknown): Uint8Array | null => {
   return null
 }
 
+/**
+ * A short fingerprint of everything `doc` holds, deletions included: two peers with the same one have
+ * the same board (Yjs encodes a snapshot in a fixed order).
+ */
+const digest = (doc: Y.Doc): string => hash53(Y.encodeSnapshot(Y.snapshot(doc))).toString(36)
+
 export interface TransportOptions {
   /** TURN servers for networks that block direct connections */
   turnConfig?: RTCIceServer[]
@@ -24,6 +34,8 @@ export interface TransportOptions {
   joinRoom?: JoinRoom
   /** how long a peer we couldn't connect to directly has to be reached through another */
   connectGraceMs?: number
+  /** how often peers check that they have the same board */
+  checkMs?: number
 }
 
 export interface Transport {
@@ -38,7 +50,12 @@ export interface Transport {
 export function joinBoardRoom(
   doc: Y.Doc,
   { roomId, secret }: { roomId: string; secret: string },
-  { turnConfig, joinRoom = joinTrysteroRoom, connectGraceMs = CONNECT_GRACE_MS }: TransportOptions = {},
+  {
+    turnConfig,
+    joinRoom = joinTrysteroRoom,
+    connectGraceMs = CONNECT_GRACE_MS,
+    checkMs = CHECK_MS,
+  }: TransportOptions = {},
 ): Transport {
   const errors = new Set<(error: RoomError) => void>()
   const room = joinRoom(
@@ -52,6 +69,7 @@ export function joinBoardRoom(
   )
   const updates = room.makeAction<Uint8Array>('upd')
   const vectors = room.makeAction<Uint8Array>('sv')
+  const digests = room.makeAction<string>('dig')
 
   // local updates → every peer, merged and sent every FLUSH_MS
   let pending: Uint8Array[] = []
@@ -90,9 +108,18 @@ export function joinBoardRoom(
       console.warn('Invalid state vector', err)
     }
   })
-  room.onPeerJoin(({ peerId }) => {
-    vectors.send(Y.encodeStateVector(doc), { target: peerId }).catch(() => {})
+  const askFor = (peerId: string) => void vectors.send(Y.encodeStateVector(doc), { target: peerId }).catch(() => {})
+  room.onPeerJoin(({ peerId }) => askFor(peerId))
+
+  // A message can still get lost (a connection that closes, a relay that changes), and Yjs holds back
+  // every later edit of that person until the missing one arrives. So peers compare digests now and
+  // then, and whoever finds a difference asks for what it lacks.
+  digests.onMessage((data, { peerId }) => {
+    if (typeof data === 'string' && data !== digest(doc)) askFor(peerId)
   })
+  const checkTimer = setInterval(() => {
+    if (Object.keys(room.getPeers()).length) digests.send(digest(doc)).catch(() => {})
+  }, checkMs)
 
   // A peer we can't connect to directly may still be reached through another one (see room.ts), so
   // that failure is reported only if it lasts. With nobody else connected, there's no one to go
@@ -122,6 +149,7 @@ export function joinBoardRoom(
     },
     async destroy() {
       clearTimeout(flushTimer)
+      clearInterval(checkTimer)
       graceTimers.forEach(clearTimeout)
       flush()
       doc.off('update', onDocUpdate)

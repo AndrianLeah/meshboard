@@ -67,6 +67,8 @@ export interface ToolContext {
   itemAt(clientX: number, clientY: number): Item | null
   /** stores the height a text box takes */
   measure(id: string): void
+  /** the height a text box takes as it is now, or null when it isn't one */
+  textHeight(id: string): number | null
   /** n screen pixels in board units */
   px(n: number): number
   pan(e: { clientX: number; clientY: number }): Gesture

@@ -36,11 +36,12 @@ export function createSelectTool(ctx: ToolContext): Tool {
   function move(start: Point): Gesture {
     let moving: Map<string, Item> | null = null // id → item as it was when the drag started
     let others: Rect[] = []
+    let copies: string[] = [] // ⌥-drag moves copies, made when it starts
     const begin = (alt: boolean): Map<string, Item> => {
       store.stopCapturing()
       let ids = ctx.withContents(ctx.selection.ids()).filter((id) => !ctx.getItem(id)?.locked)
       if (alt) {
-        ids = store.duplicate(ids, 0)
+        ids = copies = store.duplicate(ids, 0)
         ctx.selection.set(ids)
       }
       const picked = new Map<string, Item>()
@@ -82,14 +83,24 @@ export function createSelectTool(ctx: ToolContext): Tool {
             if (!o.to || all) Object.assign((patches[id] ??= {}), { x2: o.x2 + dx, y2: o.y2 + dy })
           } else patches[id] = { x: Math.round(o.x + dx), y: Math.round(o.y + dy) }
         }
-        store.update(patches)
+        store.preview(patches)
         ctx.overlay({ guides })
       },
       up() {
         ctx.overlay({ guides: [] })
-        if (moving) store.stopCapturing()
+        if (!moving) return
+        if (copies.length) store.continueStep() // copying and moving undo together
+        store.commitPreview()
+        store.stopCapturing()
       },
-      cancel: () => ctx.overlay({ guides: [] }),
+      cancel() {
+        ctx.overlay({ guides: [] })
+        store.preview(null)
+        if (!copies.length) return
+        store.continueStep()
+        store.remove(copies)
+        store.stopCapturing()
+      },
     }
   }
 
@@ -99,12 +110,17 @@ export function createSelectTool(ctx: ToolContext): Tool {
     return {
       move(e, p) {
         const r = resizeBox(it, pos, p, { keepRatio: keepCorners || e.shiftKey, min: it.type === 'path' ? 4 : 20 })
-        // a text box's height follows its text
-        const patch: ItemPatch = it.type === 'text' ? { x: r.x, y: r.y, w: r.w } : r
-        store.update({ [it.id]: patch })
-        if (it.type === 'text') ctx.measure(it.id)
+        if (it.type !== 'text') return store.preview({ [it.id]: r })
+        // a text box's height follows its text at the new width
+        const place = { x: r.x, y: r.y, w: r.w }
+        store.preview({ [it.id]: place })
+        store.preview({ [it.id]: { ...place, h: ctx.textHeight(it.id) ?? it.h } })
       },
-      up: () => store.stopCapturing(),
+      up() {
+        store.commitPreview()
+        store.stopCapturing()
+      },
+      cancel: () => store.preview(null),
     }
   }
 

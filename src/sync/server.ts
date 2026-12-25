@@ -2,32 +2,48 @@
 // checks who may open and edit it. Presence travels as Yjs awareness. The board still has its copy
 // in this browser, so it opens at once and survives going offline.
 import { HocuspocusProvider } from '@hocuspocus/provider'
+import { SYNC_FORMAT } from '../core/schema.ts'
 import { openLocalCopy } from './persistence.ts'
 import { createAwarenessPresence } from './awareness.ts'
 import type { Store } from '../core/store.ts'
+import type { Connection } from './index.ts'
 import type { RoomError } from './room.ts'
 
-export type ServerStatus = 'connecting' | 'connected' | 'offline'
+export type ServerStatus =
+  | 'connecting'
+  | 'connected'
+  | 'offline'
+  /** the server has no room for my changes: it stays disconnected */
+  | 'too-large'
+
+/** How the server closes the connection: the board is at its size limit, or one change is past the message limit. */
+const TOO_LARGE = [4413, 1009]
 
 export interface ServerConnectOptions {
   /** the WebSocket address of the server's /sync */
   url: string
 }
 
-/** Connects a board to the server. The same shape as `connect` (peer to peer), plus a status. */
-export function connectServer(store: Store, boardId: string, { url }: ServerConnectOptions) {
+/** A connection through a server also has a status. */
+export interface ServerConnection extends Connection {
+  status: () => ServerStatus
+  onStatus: (fn: (status: ServerStatus) => void) => () => void
+}
+
+/** Connects a board to the server. */
+export function connectServer(store: Store, boardId: string, { url }: ServerConnectOptions): ServerConnection {
   const local = openLocalCopy(store.doc, `s-${boardId}`)
   const errors = new Set<(error: RoomError) => void>()
   const statuses = new Set<(status: ServerStatus) => void>()
   let status: ServerStatus = 'connecting'
   const setStatus = (s: ServerStatus) => {
-    if (s === status) return
+    if (s === status || status === 'too-large') return
     status = s
     statuses.forEach((fn) => fn(s))
   }
 
   const provider = new HocuspocusProvider({
-    url,
+    url: `${url}?v=${SYNC_FORMAT}`,
     name: boardId,
     document: store.doc,
     // the session cookie goes with the WebSocket; the server ignores this token
@@ -35,6 +51,12 @@ export function connectServer(store: Store, boardId: string, { url }: ServerConn
     onAuthenticationFailed: ({ reason }) =>
       errors.forEach((fn) => fn({ code: reason || 'forbidden', message: reason })),
     onSynced: () => setStatus('connected'),
+    onClose({ event }) {
+      if (!TOO_LARGE.includes(event?.code)) return
+      // it would reconnect, send the same changes and be refused again, forever
+      setStatus('too-large')
+      provider.disconnect()
+    },
     onStatus: ({ status: s }) =>
       setStatus(
         s === 'connected'
@@ -50,6 +72,7 @@ export function connectServer(store: Store, boardId: string, { url }: ServerConn
 
   return {
     ready: local.ready,
+    onStorageFail: local.onFail,
     presence,
     peerCount: () => presence.peers.size,
     onError(fn: (error: RoomError) => void) {
@@ -61,8 +84,6 @@ export function connectServer(store: Store, boardId: string, { url }: ServerConn
       statuses.add(fn)
       return () => void statuses.delete(fn)
     },
-    /** edits made here that the server hasn't confirmed yet */
-    unsynced: () => provider.unsyncedChanges,
     async destroy() {
       presence.destroy()
       provider.destroy()
@@ -70,8 +91,6 @@ export function connectServer(store: Store, boardId: string, { url }: ServerConn
     },
   }
 }
-
-export type ServerConnection = ReturnType<typeof connectServer>
 
 /** Forgets every server board kept in this browser (signing out on a shared computer). */
 export async function forgetLocalCopies(): Promise<void> {

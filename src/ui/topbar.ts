@@ -47,12 +47,12 @@ export function createTopbar({ commands, onTitle }: { commands: Commands; onTitl
   )
 
   const people = h('div', { class: 'topbar__people' })
-  const viewOnly = h('span', {
-    class: 'topbar__badge ds-caption',
-    text: 'View only',
-    title: 'You can look at this board but not change it',
-    hidden: true,
-  })
+  const badge = h('span', { class: 'topbar__badge ds-caption', hidden: true })
+  const setBadge = (text: string, title: string) => {
+    badge.textContent = text
+    badge.title = title
+    badge.hidden = false
+  }
   const live = h('span', { class: 'ds-visually-hidden', role: 'status' })
   const share = button({
     label: 'Share',
@@ -66,15 +66,17 @@ export function createTopbar({ commands, onTitle }: { commands: Commands; onTitl
     'header',
     { class: 'topbar' },
     h('div', { class: 'ds-panel ds-bar topbar__board' }, home, title, more),
-    h('div', { class: 'ds-panel ds-bar ds-bar--spaced topbar__share' }, viewOnly, people, live, share),
+    h('div', { class: 'ds-panel ds-bar ds-bar--spaced topbar__share' }, badge, people, live, share),
   )
 
   return {
     root,
+    /** A word about this board next to who's here, for as long as it's true. */
+    setBadge,
     /** A viewer's board: the title can't be changed and a badge says so. */
-    setReadOnly(on: boolean) {
-      title.disabled = on
-      viewOnly.hidden = !on
+    setReadOnly() {
+      title.disabled = true
+      setBadge('View only', 'You can look at this board but not change it')
     },
     setTitle(t: string) {
       if (document.activeElement !== title) title.value = t === DEFAULT_TITLE ? '' : t

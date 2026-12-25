@@ -98,9 +98,11 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
       me,
       canShowImage: hooks.canShowImage,
       editor: {
-        onInput(id, text) {
-          store.update({ [id]: { text } })
+        onInput(id, from, to) {
+          store.typeText(id, from, to)
           if (getItem(id)?.type === 'text') measure(id)
+          const it = store.get(id)
+          return it && 'text' in it ? it.text : to
         },
         onKeyDown(id, e) {
           e.stopPropagation() // typing never triggers board shortcuts
@@ -197,13 +199,18 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
     hooks.onEditingChange?.(null)
   }
 
+  /** The height a text box takes as it is now, or null when it isn't one. */
+  function textHeight(id: string): number | null {
+    if (frame) render() // what changed since the last frame counts
+    const node = items.node(id)
+    return node instanceof HTMLElement && store.get(id)?.type === 'text' ? Math.round(node.offsetHeight) : null
+  }
+
   /** Text boxes grow with their content: store the height the text actually takes. */
   function measure(id: string) {
-    const node = items.node(id)
+    const h = textHeight(id)
     const it = store.get(id)
-    if (!(node instanceof HTMLElement) || it?.type !== 'text') return
-    const hgt = Math.round(node.offsetHeight)
-    if (Math.abs(hgt - it.h) > 1) store.update({ [id]: { h: hgt } })
+    if (h !== null && it?.type === 'text' && Math.abs(h - it.h) > 1) store.update({ [id]: { h } })
   }
 
   // ---------- hit testing ----------
@@ -288,6 +295,7 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
     withContents,
     itemAt,
     measure,
+    textHeight,
     px: (n) => n / view.scale,
     pan: panGesture,
   }
@@ -429,7 +437,8 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
 
   function onDoubleClick(e: MouseEvent) {
     if (readOnly || passThrough(e.target) || toolId !== 'select') return
-    const hit = hitTest(e.target)
+    // the press captured the pointer, so the event's own target is the whole board
+    const hit = hitTest(document.elementFromPoint(e.clientX, e.clientY))
     if (hit.kind === 'item') return startEditing(hit.item.id)
     if (hit.kind === 'canvas') placeNote(ctx, view.toWorld(e.clientX, e.clientY), lastColor.note)
   }
@@ -500,6 +509,7 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
     scheduleRender()
   }
   store.items.observeDeep(onDoc)
+  const offPreview = store.onPreview(onDoc)
   store.users.observe(onUsers)
 
   // sticky text sizes depend on the font: measure again once Inter has loaded
@@ -595,6 +605,7 @@ export function createBoard(viewport: HTMLElement, store: Store, hooks: BoardHoo
     destroy() {
       cancelAnimationFrame(frame)
       store.items.unobserveDeep(onDoc)
+      offPreview()
       store.users.unobserve(onUsers)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
